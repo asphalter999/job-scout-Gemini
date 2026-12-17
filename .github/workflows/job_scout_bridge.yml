@@ -1,35 +1,28 @@
-name: Daily Germany Job Scout Bridge
-
-on:
-  schedule:
-    # Runs daily at 05:30 UTC (06:30 CET winter / 07:30 CEST summer)
-    # Finishes cleanly before your 08:00 Europe/Berlin Gemini run year-round
-    - cron: '30 5 * * *'
-  workflow_dispatch: # Lets you click "Run workflow" manually anytime to test
-
-jobs:
-  scrape-leads:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Run Free ATS + Apify Bridge
+- name: Run Free ATS + Apify Bridge
         env:
           SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
           ENABLE_APIFY: ${{ secrets.ENABLE_APIFY }}
           APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
           GOOGLE_SA_RAW: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
         run: |
-          printf '%s' "$GOOGLE_SA_RAW" > service_account.json
+          python - << 'EOF'
+          import json, os, re
+
+          raw = os.environ["GOOGLE_SA_RAW"].strip()
+          # Fix accidental literal newlines inside string values if pasted with raw line breaks
+          try:
+              data = json.loads(raw)
+          except json.JSONDecodeError:
+              fixed = re.sub(r'(?<!\\)\r?\n', r'\\n', raw)
+              data = json.loads(fixed)
+
+          if "private_key" in data and isinstance(data["private_key"], str):
+              pk = data["private_key"].replace("\\n", "\n").strip()
+              data["private_key"] = pk + ("\n" if not pk.endswith("\n") else "")
+
+          with open("service_account.json", "w", encoding="utf-8") as f:
+              json.dump(data, f)
+          EOF
           export GOOGLE_SERVICE_ACCOUNT_JSON="$PWD/service_account.json"
           python free_ats_and_apify_bridge.py
           rm -f service_account.json
