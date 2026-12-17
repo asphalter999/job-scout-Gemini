@@ -1,26 +1,27 @@
 #!/usr/bin/env python3
 """
-Daily Germany Job Scout — Free Public ATS + Optional Apify 1x/Day Bridge
--------------------------------------------------------------------------
+Daily Germany Job Scout — Free Public ATS + Apify ($5/mo Free Plan Cap) Bridge
+--------------------------------------------------------------------------------
 1. Queries FREE official public JSON job APIs ($0.00/month):
    - Greenhouse (boards-api.greenhouse.io)
    - Lever (api.lever.co)
    - Ashby (api.ashbyhq.com)
    - SmartRecruiters (api.smartrecruiters.com)
    - Bundesagentur für Arbeit public Jobsuche API
-2. Optionally triggers Apify Store Actors 1x/day within strict item caps
-   (< $5.00/month total, safely inside Apify's $5/month Free Plan):
-   - Indeed DE, StepStone DE, XING DE, and Wellfound (2x/week)
+2. Runs Apify Store Actors 1x/day whenever APIFY_TOKEN is set (and ENABLE_APIFY
+   is not explicitly set to "false"), with strict caps targeting ~$4.33/month
+   to stay inside Apify's $5/month Free Plan while maximizing coverage:
+   - Indeed DE, StepStone DE, XING DE, and Wellfound (2x/week: Mon & Thu)
 3. Filters for Germany + Sustainability/LCA/ESG/Energy/Circular/Engineering roles,
    excludes mandatory fluent/C1/C2 German hits, deduplicates by URL, and appends
    fresh rows into the "Scraped Leads" tab of your Google Sheet so your 4x/day
    Gemini scheduled runs automatically verify, score, and generate 1-page PDFs.
 
-Environment variables (store locally in .env or GitHub Secrets — NEVER paste tokens into chat):
+Environment variables (store in GitHub Secrets — NEVER paste tokens into chat):
   GOOGLE_SERVICE_ACCOUNT_JSON=/path/to/service_account.json
   SPREADSHEET_ID=<your Daily Germany Job Scout spreadsheet ID>
-  APIFY_TOKEN=<optional Apify API token>
-  ENABLE_APIFY=true   # set false to run $0 free public APIs only
+  APIFY_TOKEN=<your Apify API token>
+  ENABLE_APIFY=true   # optional; defaults to true when APIFY_TOKEN is present
 """
 
 import os
@@ -255,8 +256,9 @@ def run_apify_actor(actor_id: str, payload: dict, token: str) -> list[dict]:
 
 def fetch_apify_leads(token: str) -> list[dict]:
     """
-    Runs 1x/day with strict caps designed to stay within Apify's $5/month Free Plan.
-    Review each third-party Actor's terms & pricing in Apify Console before enabling.
+    Runs 1x/day with strict caps targeting ~$4.33/month inside Apify's
+    $5/month Free Plan. Review each third-party Actor's terms & pricing in
+    Apify Console before enabling.
     """
     leads = []
     today_weekday = dt.date.today().weekday()  # 0=Mon, 3=Thu
@@ -334,7 +336,7 @@ def fetch_apify_leads(token: str) -> list[dict]:
                 "snippet": desc[:300].strip(),
             })
 
-    # 4. Wellfound (2x/week: Monday & Thursday, cap 25/run to protect $5/mo budget)
+    # 4. Wellfound (2x/week: Monday & Thursday, cap 25/run to stay inside $5/mo limit)
     if today_weekday in (0, 3):
         for item in run_apify_actor(
             "radeance~wellfound-job-listings-scraper",
@@ -398,6 +400,14 @@ def push_to_google_sheet(leads: list[dict]) -> int:
     return len(new_rows)
 
 
+def is_apify_enabled() -> bool:
+    token = os.environ.get("APIFY_TOKEN", "").strip()
+    if not token:
+        return False
+    flag = os.environ.get("ENABLE_APIFY", "true").strip().lower()
+    return flag not in ("false", "0", "no", "off")
+
+
 def main():
     all_leads = []
     all_leads.extend(fetch_greenhouse())
@@ -406,7 +416,7 @@ def main():
     all_leads.extend(fetch_smartrecruiters())
     all_leads.extend(fetch_bundesagentur())
 
-    if os.environ.get("ENABLE_APIFY", "false").strip().lower() == "true" and os.environ.get("APIFY_TOKEN", "").strip():
+    if is_apify_enabled():
         all_leads.extend(fetch_apify_leads(os.environ["APIFY_TOKEN"].strip()))
 
     added = push_to_google_sheet(all_leads)
