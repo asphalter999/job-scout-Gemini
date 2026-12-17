@@ -9,7 +9,7 @@ Daily Germany Job Scout — Free Public ATS + Optional Apify 1x/Day Bridge
    - SmartRecruiters (api.smartrecruiters.com)
    - Bundesagentur für Arbeit public Jobsuche API
 2. Optionally triggers Apify Store Actors 1x/day within strict item caps
-   (< $3.50/month total, safely inside Apify's $5/month Free Plan):
+   (< $5.00/month total, safely inside Apify's $5/month Free Plan):
    - Indeed DE, StepStone DE, XING DE, and Wellfound (2x/week)
 3. Filters for Germany + Sustainability/LCA/ESG/Energy/Circular/Engineering roles,
    excludes mandatory fluent/C1/C2 German hits, deduplicates by URL, and appends
@@ -226,21 +226,20 @@ def run_apify_actor(actor_id: str, payload: dict, token: str) -> list[dict]:
 
 def fetch_apify_leads(token: str) -> list[dict]:
     """
-    Runs 1x/day with strict caps designed to stay under ~$3.50/month
-    (inside Apify's $5/month Free Plan).
+    Runs 1x/day with strict caps designed to stay within Apify's $5/month Free Plan.
     Review each third-party Actor's terms & pricing in Apify Console before enabling.
     """
     leads = []
     today_weekday = dt.date.today().weekday()  # 0=Mon, 3=Thu
 
-    # 1. Indeed DE (cap 60/day, last 1 day)
+    # 1. Indeed DE (cap 20/day, last 1 day)
     for item in run_apify_actor(
-        "mikolabs~indeed-scraper",
+        "mellora~indeed-germany-job-listings-scraper",
         {
             "keyword": "(Sustainability OR Nachhaltigkeit OR ESG OR LCA OR Energy) (Working Student OR Werkstudent OR Intern OR Praktikum)",
             "country": "DE",
             "fromDays": 1,
-            "maxItems": 60,
+            "maxItems": 20,
         },
         token,
     ):
@@ -258,13 +257,13 @@ def fetch_apify_leads(token: str) -> list[dict]:
                 "snippet": desc[:300].strip(),
             })
 
-    # 2. StepStone DE (cap 60/day)
+    # 2. StepStone DE (cap 50/day)
     for item in run_apify_actor(
         "unfenced-group~stepstone-de-scraper",
         {
             "keyword": "Werkstudent Nachhaltigkeit OR Sustainability",
             "country": "DE",
-            "maxItems": 60,
+            "maxItems": 50,
         },
         token,
     ):
@@ -282,13 +281,13 @@ def fetch_apify_leads(token: str) -> list[dict]:
                 "snippet": desc[:300].strip(),
             })
 
-    # 3. XING DE (standard mode $1/1k, cap 45/day)
+    # 3. XING DE (cap 40/day)
     for item in run_apify_actor(
-        "omkar-cloud~xing-scraper",
+        "datadesk-io~xing-jobs-scraper",
         {
             "query": "Sustainability OR Nachhaltigkeit Werkstudent Praktikum",
             "location": "Germany",
-            "maxJobs": 45,
+            "maxJobs": 40,
         },
         token,
     ):
@@ -386,45 +385,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-```[cite: 45]
-
----
-
-### 2. `.github/workflows/job_scout_bridge.yml`
-
-```yaml
-name: Daily Germany Job Scout Bridge
-
-on:
-  schedule:
-    # Runs daily at 05:30 UTC (06:30 CET winter / 07:30 CEST summer)
-    # Finishes cleanly before your 08:00 Europe/Berlin Gemini run year-round
-    - cron: '30 5 * * *'
-  workflow_dispatch: # Lets you click "Run workflow" manually anytime to test
-
-jobs:
-  scrape-leads:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install dependencies
-        run: pip install requests gspread google-auth
-
-      - name: Run Free ATS + Apify Bridge
-        env:
-          SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
-          ENABLE_APIFY: ${{ secrets.ENABLE_APIFY }}
-          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
-          GOOGLE_SA_RAW: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-        run: |
-          printf '%s' "$GOOGLE_SA_RAW" > service_account.json
-          export GOOGLE_SERVICE_ACCOUNT_JSON="$PWD/service_account.json"
-          python free_ats_and_apify_bridge.py
-          rm -f service_account.json
