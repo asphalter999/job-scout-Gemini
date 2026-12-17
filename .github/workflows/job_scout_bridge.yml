@@ -1,4 +1,27 @@
-- name: Run Free ATS + Apify Bridge
+name: Daily Germany Job Scout Bridge
+
+on:
+  schedule:
+    # Runs daily at 05:30 UTC (06:30 CET winter / 07:30 CEST summer)
+    - cron: '30 5 * * *'
+  workflow_dispatch:
+
+jobs:
+  scrape-leads:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Free ATS + Apify Bridge
         env:
           SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
           ENABLE_APIFY: ${{ secrets.ENABLE_APIFY }}
@@ -9,7 +32,6 @@
           import json, os, re
 
           raw = os.environ["GOOGLE_SA_RAW"].strip()
-          # Fix accidental literal newlines inside string values if pasted with raw line breaks
           try:
               data = json.loads(raw)
           except json.JSONDecodeError:
