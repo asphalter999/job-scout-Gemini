@@ -1,0 +1,35 @@
+name: Daily Germany Job Scout Bridge
+
+on:
+  schedule:
+    # Runs daily at 05:30 UTC (06:30 CET winter / 07:30 CEST summer)
+    # Finishes cleanly before your 08:00 Europe/Berlin Gemini run year-round
+    - cron: '30 5 * * *'
+  workflow_dispatch: # Lets you click "Run workflow" manually anytime to test
+
+jobs:
+  scrape-leads:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Free ATS + Apify Bridge
+        env:
+          SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
+          ENABLE_APIFY: ${{ secrets.ENABLE_APIFY }}
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+          GOOGLE_SA_RAW: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          printf '%s' "$GOOGLE_SA_RAW" > service_account.json
+          export GOOGLE_SERVICE_ACCOUNT_JSON="$PWD/service_account.json"
+          python free_ats_and_apify_bridge.py
+          rm -f service_account.json
