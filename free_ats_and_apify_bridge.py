@@ -74,11 +74,24 @@ SMARTRECRUITERS_COMPANIES = [
 ]
 
 
-def matches_profile(title: str, location: str, text: str) -> bool:
-    blob = f"{title} {text}".lower()
-    loc = (location or "").lower()
+def _safe_str(val) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, list):
+        return " ".join(_safe_str(x) for x in val)
+    if isinstance(val, dict):
+        return " ".join(_safe_str(v) for v in val.values())
+    return str(val)
+
+
+def matches_profile(title, location, text) -> bool:
+    t = _safe_str(title)
+    loc = _safe_str(location).lower()
+    txt = _safe_str(text)
+    blob = f"{t} {txt}".lower()
+    head = f"{t} {txt[:600]}".lower()
     has_topic = any(k in blob for k in TARGET_KEYWORDS)
-    has_level = any(k in f"{title} {text[:600]}".lower() for k in STUDENT_OR_ENTRY_KEYWORDS)
+    has_level = any(k in head for k in STUDENT_OR_ENTRY_KEYWORDS)
     in_de = any(g in loc or g in blob[:500] for g in GERMANY_HINTS)
     blocked_de = any(b in blob for b in FLUENT_GERMAN_BLOCKERS)
     return has_topic and has_level and in_de and not blocked_de
@@ -95,17 +108,17 @@ def fetch_greenhouse() -> list[dict]:
             if r.status_code != 200:
                 continue
             for j in r.json().get("jobs", []):
-                title = j.get("title", "")
-                loc = (j.get("location") or {}).get("name", "")
-                content = re.sub(r"<[^>]+>", " ", j.get("content", ""))
+                title = _safe_str(j.get("title"))
+                loc = _safe_str((j.get("location") or {}).get("name"))
+                content = re.sub(r"<[^>]+>", " ", _safe_str(j.get("content")))
                 if matches_profile(title, loc, content):
                     leads.append({
                         "source": "Greenhouse Public API ($0)",
                         "company": slug,
                         "title": title,
                         "location": loc,
-                        "posted": j.get("updated_at", "")[:10],
-                        "url": j.get("absolute_url", ""),
+                        "posted": _safe_str(j.get("updated_at"))[:10],
+                        "url": _safe_str(j.get("absolute_url")),
                         "snippet": content[:300].strip(),
                     })
         except Exception:
@@ -124,9 +137,9 @@ def fetch_lever() -> list[dict]:
             if r.status_code != 200:
                 continue
             for j in r.json():
-                title = j.get("text", "")
-                loc = (j.get("categories") or {}).get("location", "")
-                desc = j.get("descriptionPlain", "")
+                title = _safe_str(j.get("text"))
+                loc = _safe_str((j.get("categories") or {}).get("location"))
+                desc = _safe_str(j.get("descriptionPlain"))
                 if matches_profile(title, loc, desc):
                     ts = j.get("createdAt")
                     posted = dt.datetime.fromtimestamp(ts / 1000).strftime("%Y-%m-%d") if ts else ""
@@ -136,7 +149,7 @@ def fetch_lever() -> list[dict]:
                         "title": title,
                         "location": loc,
                         "posted": posted,
-                        "url": j.get("hostedUrl", ""),
+                        "url": _safe_str(j.get("hostedUrl")),
                         "snippet": desc[:300].strip(),
                     })
         except Exception:
@@ -155,17 +168,17 @@ def fetch_ashby() -> list[dict]:
             if r.status_code != 200:
                 continue
             for j in r.json().get("jobs", []):
-                title = j.get("title", "")
-                loc = j.get("location", "")
-                desc = re.sub(r"<[^>]+>", " ", j.get("descriptionHtml", "") or "")
+                title = _safe_str(j.get("title"))
+                loc = _safe_str(j.get("location"))
+                desc = re.sub(r"<[^>]+>", " ", _safe_str(j.get("descriptionHtml")))
                 if matches_profile(title, loc, desc):
                     leads.append({
                         "source": "Ashby Public API ($0)",
                         "company": slug,
                         "title": title,
                         "location": loc,
-                        "posted": str(j.get("publishedAt", ""))[:10],
-                        "url": j.get("jobUrl", ""),
+                        "posted": _safe_str(j.get("publishedAt"))[:10],
+                        "url": _safe_str(j.get("jobUrl")),
                         "snippet": desc[:300].strip(),
                     })
         except Exception:
@@ -185,17 +198,17 @@ def fetch_smartrecruiters() -> list[dict]:
             if r.status_code != 200:
                 continue
             for j in r.json().get("content", []):
-                title = j.get("name", "")
+                title = _safe_str(j.get("name"))
                 loc_obj = j.get("location") or {}
-                loc = f"{loc_obj.get('city', '')}, {loc_obj.get('country', '')}".strip(", ")
+                loc = f"{_safe_str(loc_obj.get('city'))}, {_safe_str(loc_obj.get('country'))}".strip(", ")
                 if matches_profile(title, loc, title):
-                    ref_id = j.get("id", "")
+                    ref_id = _safe_str(j.get("id"))
                     leads.append({
                         "source": "SmartRecruiters Public API ($0)",
-                        "company": (j.get("company") or {}).get("name", company),
+                        "company": _safe_str((j.get("company") or {}).get("name")) or company,
                         "title": title,
                         "location": loc,
-                        "posted": (j.get("releasedDate") or "")[:10],
+                        "posted": _safe_str(j.get("releasedDate"))[:10],
                         "url": f"https://jobs.smartrecruiters.com/{company}/{ref_id}",
                         "snippet": title,
                     })
@@ -226,18 +239,18 @@ def fetch_bundesagentur() -> list[dict]:
             if r.status_code != 200:
                 continue
             for j in r.json().get("stellenangebote", []):
-                title = j.get("titel", "")
-                employer = j.get("arbeitgeber", "")
-                loc = (j.get("arbeitsort") or {}).get("ort", "Germany")
-                ref = j.get("refnr", "")
-                url = j.get("externeUrl") or f"https://www.arbeitsagentur.de/jobsuche/jobdetail/{ref}"
+                title = _safe_str(j.get("titel"))
+                employer = _safe_str(j.get("arbeitgeber"))
+                loc = _safe_str((j.get("arbeitsort") or {}).get("ort")) or "Germany"
+                ref = _safe_str(j.get("refnr"))
+                url = _safe_str(j.get("externeUrl")) or f"https://www.arbeitsagentur.de/jobsuche/jobdetail/{ref}"
                 if matches_profile(title, loc, f"{title} {employer}"):
                     leads.append({
                         "source": "Bundesagentur API ($0)",
                         "company": employer,
                         "title": title,
                         "location": loc,
-                        "posted": (j.get("aktuelleVeroeffentlichungsdatum") or "")[:10],
+                        "posted": _safe_str(j.get("aktuelleVeroeffentlichungsdatum"))[:10],
                         "url": url,
                         "snippet": f"{title} — {employer} ({loc})",
                     })
@@ -247,10 +260,14 @@ def fetch_bundesagentur() -> list[dict]:
 
 
 def run_apify_actor(actor_id: str, payload: dict, token: str) -> list[dict]:
-    url = f"https://api.apify.com/v2/actors/{actor_id}/run-sync-get-dataset-items"
-    r = requests.post(url, params={"token": token}, json=payload, timeout=180)
-    if r.status_code in (200, 201):
-        return r.json()
+    try:
+        url = f"https://api.apify.com/v2/actors/{actor_id}/run-sync-get-dataset-items"
+        r = requests.post(url, params={"token": token}, json=payload, timeout=180)
+        if r.status_code in (200, 201):
+            data = r.json()
+            return data if isinstance(data, list) else []
+    except Exception:
+        pass
     return []
 
 
@@ -274,17 +291,17 @@ def fetch_apify_leads(token: str) -> list[dict]:
         },
         token,
     ):
-        title = item.get("title", "")
-        loc = item.get("location", "Germany")
-        desc = item.get("description", "")
+        title = _safe_str(item.get("title"))
+        loc = _safe_str(item.get("location")) or "Germany"
+        desc = _safe_str(item.get("description"))
         if matches_profile(title, loc, desc):
             leads.append({
                 "source": "Apify: Indeed DE",
-                "company": item.get("company", ""),
+                "company": _safe_str(item.get("company")),
                 "title": title,
                 "location": loc,
-                "posted": str(item.get("postedAt", ""))[:10],
-                "url": item.get("url", ""),
+                "posted": _safe_str(item.get("postedAt"))[:10],
+                "url": _safe_str(item.get("url")),
                 "snippet": desc[:300].strip(),
             })
 
@@ -298,17 +315,17 @@ def fetch_apify_leads(token: str) -> list[dict]:
         },
         token,
     ):
-        title = item.get("title", "")
-        loc = item.get("location", "Germany")
-        desc = item.get("description", "")
+        title = _safe_str(item.get("title"))
+        loc = _safe_str(item.get("location")) or "Germany"
+        desc = _safe_str(item.get("description"))
         if matches_profile(title, loc, desc):
             leads.append({
                 "source": "Apify: StepStone DE",
-                "company": item.get("company", ""),
+                "company": _safe_str(item.get("company")),
                 "title": title,
                 "location": loc,
-                "posted": str(item.get("datePosted", ""))[:10],
-                "url": item.get("url", ""),
+                "posted": _safe_str(item.get("datePosted"))[:10],
+                "url": _safe_str(item.get("url")),
                 "snippet": desc[:300].strip(),
             })
 
@@ -322,17 +339,17 @@ def fetch_apify_leads(token: str) -> list[dict]:
         },
         token,
     ):
-        title = item.get("title", "")
-        loc = item.get("city", "Germany")
-        desc = item.get("summary", "") or item.get("description", "")
+        title = _safe_str(item.get("title"))
+        loc = _safe_str(item.get("city")) or "Germany"
+        desc = _safe_str(item.get("summary")) or _safe_str(item.get("description"))
         if matches_profile(title, loc, desc):
             leads.append({
                 "source": "Apify: XING DE",
-                "company": item.get("employer", ""),
+                "company": _safe_str(item.get("employer")),
                 "title": title,
                 "location": loc,
-                "posted": str(item.get("posting_date", ""))[:10],
-                "url": item.get("apply_link") or item.get("url", ""),
+                "posted": _safe_str(item.get("posting_date"))[:10],
+                "url": _safe_str(item.get("apply_link")) or _safe_str(item.get("url")),
                 "snippet": desc[:300].strip(),
             })
 
@@ -348,17 +365,17 @@ def fetch_apify_leads(token: str) -> list[dict]:
             },
             token,
         ):
-            title = item.get("job_title", "")
-            loc = ", ".join(item.get("job_location", [])) if isinstance(item.get("job_location"), list) else str(item.get("job_location", ""))
-            desc = item.get("description", "")
+            title = _safe_str(item.get("job_title"))
+            loc = _safe_str(item.get("job_location"))
+            desc = _safe_str(item.get("description"))
             if matches_profile(title, loc, desc):
                 leads.append({
                     "source": "Apify: Wellfound",
-                    "company": item.get("company_name", ""),
+                    "company": _safe_str(item.get("company_name")),
                     "title": title,
                     "location": loc,
-                    "posted": str(item.get("posted_at", ""))[:10],
-                    "url": item.get("job_url", ""),
+                    "posted": _safe_str(item.get("posted_at"))[:10],
+                    "url": _safe_str(item.get("job_url")),
                     "snippet": desc[:300].strip(),
                 })
 
@@ -380,19 +397,19 @@ def push_to_google_sheet(leads: list[dict]) -> int:
     today = dt.date.today().isoformat()
     new_rows = []
     for l in leads:
-        url = (l.get("url") or "").strip()
+        url = _safe_str(l.get("url")).strip()
         if not url or url in existing_urls:
             continue
         existing_urls.add(url)
         new_rows.append([
             today,
-            l.get("source", ""),
-            l.get("company", ""),
-            l.get("title", ""),
-            l.get("location", ""),
-            l.get("posted", ""),
+            _safe_str(l.get("source")),
+            _safe_str(l.get("company")),
+            _safe_str(l.get("title")),
+            _safe_str(l.get("location")),
+            _safe_str(l.get("posted")),
             url,
-            l.get("snippet", ""),
+            _safe_str(l.get("snippet")),
             "NEW"
         ])
     if new_rows:
