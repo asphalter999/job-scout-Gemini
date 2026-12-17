@@ -143,6 +143,35 @@ def fetch_lever() -> list[dict]:
     return leads
 
 
+def fetch_ashby() -> list[dict]:
+    leads = []
+    for slug in ASHBY_BOARDS:
+        try:
+            r = requests.get(
+                f"https://api.ashbyhq.com/posting-api/job-board/{slug}",
+                timeout=15
+            )
+            if r.status_code != 200:
+                continue
+            for j in r.json().get("jobs", []):
+                title = j.get("title", "")
+                loc = j.get("location", "")
+                desc = re.sub(r"<[^>]+>", " ", j.get("descriptionHtml", "") or "")
+                if matches_profile(title, loc, desc):
+                    leads.append({
+                        "source": "Ashby Public API ($0)",
+                        "company": slug,
+                        "title": title,
+                        "location": loc,
+                        "posted": str(j.get("publishedAt", ""))[:10],
+                        "url": j.get("jobUrl", ""),
+                        "snippet": desc[:300].strip(),
+                    })
+        except Exception:
+            continue
+    return leads
+
+
 def fetch_smartrecruiters() -> list[dict]:
     leads = []
     for company in SMARTRECRUITERS_COMPANIES:
@@ -373,11 +402,12 @@ def main():
     all_leads = []
     all_leads.extend(fetch_greenhouse())
     all_leads.extend(fetch_lever())
+    all_leads.extend(fetch_ashby())
     all_leads.extend(fetch_smartrecruiters())
     all_leads.extend(fetch_bundesagentur())
 
-    if os.environ.get("ENABLE_APIFY", "false").lower() == "true" and os.environ.get("APIFY_TOKEN"):
-        all_leads.extend(fetch_apify_leads(os.environ["APIFY_TOKEN"]))
+    if os.environ.get("ENABLE_APIFY", "false").strip().lower() == "true" and os.environ.get("APIFY_TOKEN", "").strip():
+        all_leads.extend(fetch_apify_leads(os.environ["APIFY_TOKEN"].strip()))
 
     added = push_to_google_sheet(all_leads)
     print(f"[{dt.datetime.now().isoformat()}] Collected {len(all_leads)} candidate leads; appended {added} new unique leads to Scraped Leads.")
