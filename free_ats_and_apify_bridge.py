@@ -1,28 +1,33 @@
 #!/usr/bin/env python3
 """
-Daily Germany Job Scout — Free Public ATS + Direct Company APIs + Rotated Apify Bridge
---------------------------------------------------------------------------------------
-1. Queries FREE official public JSON job APIs ($0.00/month, runs DAILY):
+Daily Germany Job Scout — Direct Company & Startup Career Feeds ($0) + Rotated Apify Bridge
+-------------------------------------------------------------------------------------------
+1. DIRECT COMPANY & STARTUP CAREER WEBSITES ($0.00/month — runs DAILY, NO Apify used):
    - Infineon Technologies (jobs.infineon.com Eightfold API)
-   - Greenhouse (boards-api.greenhouse.io)
-   - Lever (api.lever.co)
-   - Ashby (api.ashbyhq.com)
-   - SmartRecruiters (api.smartrecruiters.com)
-   - Bundesagentur für Arbeit public Jobsuche API
-2. Runs Apify Store Actors on a day-of-week rotation whenever APIFY_TOKEN is set
-   (and ENABLE_APIFY != "false") to fit LinkedIn DE + Indeed DE + StepStone DE +
-   XING DE + Wellfound inside Apify's $5/month Free Plan:
-   - Mon/Wed/Fri: LinkedIn DE (30) + StepStone DE (35)
-   - Tue/Thu/Sat: Indeed DE (25) + XING DE (30)
-   - Sun: LinkedIn DE (30) + Wellfound DE (25)
-3. Accepts Working Student, Internship, Graduate, AND Full-Time sustainability/
-   engineering roles in Germany while filtering out Senior/Director/VP roles
-   and mandatory C1/C2/fluent German postings.
+   - Personio Public XML Feeds (*.jobs.personio.de / .com) — 40+ German climate/ESG startups
+   - Recruitee Public JSON Feeds (*.recruitee.com/api/offers/) — European/German startups
+   - Greenhouse Public API (boards-api.greenhouse.io)
+   - Lever Public API (api.lever.co)
+   - Ashby Public API (api.ashbyhq.com)
+   - SmartRecruiters Public API (api.smartrecruiters.com)
+   - Bundesagentur für Arbeit Public Jobsuche API
+
+2. JOB-LISTING WEBSITES ONLY VIA APIFY (Day-of-week rotation to stay inside $5/mo Free Plan):
+   - Mon / Wed / Fri: LinkedIn DE (30) + StepStone DE (35)
+   - Tue / Thu / Sat: Indeed DE (25) + XING DE (30)
+   - Sun:             LinkedIn DE (30) + Wellfound Startups DE (25)
+
+3. ROLE SCOPE:
+   - Accepts Full-Time (Vollzeit), Working Student (Werkstudent), Internship (Praktikum /
+     Pflichtpraktikum), Thesis, and Graduate/Junior sustainability & engineering roles.
+   - Excludes Senior/Lead/Director/VP roles and mandatory C1/C2/fluent German postings.
+   - Deduplicates by URL and appends fresh leads to the "Scraped Leads" tab (status: NEW).
 """
 
 import os
 import re
 import datetime as dt
+import xml.etree.ElementTree as ET
 import requests
 import gspread
 from google.oauth2.service_account import Credentials
@@ -34,8 +39,9 @@ TARGET_KEYWORDS = [
     "carbon", "decarbon", "dekarbon", "climate", "klima", "energy",
     "energie", "renewable", "erneuerbar", "environmental", "umwelt",
     "water", "wasser", "resource", "ressource", "supply chain",
-    "photovoltaik", "battery", "batterie", "hydrogen", "wasserstoff",
-    "ehs", "hse", "iso 14001", "iso 50001"
+    "photovoltaik", "solar", "wind", "battery", "batterie", "hydrogen",
+    "wasserstoff", "ehs", "hse", "iso 14001", "iso 50001", "fusion",
+    "cleantech", "greentech", "net zero", "emissions", "scope 3"
 ]
 
 ROLE_LEVEL_KEYWORDS = [
@@ -46,7 +52,7 @@ ROLE_LEVEL_KEYWORDS = [
     "full-time", "full time", "vollzeit", "engineer", "ingenieur", "specialist",
     "spezialist", "analyst", "consultant", "berater", "referent", "coordinator",
     "koordinator", "manager", "scientist", "associate", "projektmanager",
-    "project manager", "expert", "experte"
+    "project manager", "expert", "experte", "operations"
 ]
 
 SENIORITY_BLOCKERS = [
@@ -61,7 +67,8 @@ GERMANY_HINTS = [
     "bayern", "berlin", "hamburg", "frankfurt", "stuttgart", "augsburg",
     "nuremberg", "nürnberg", "regensburg", "erlangen", "düsseldorf", "cologne",
     "köln", "karlsruhe", "freiburg", "darmstadt", "essen", "bonn", "mannheim",
-    "aachen", "ulm", "würzburg", "leipzig", "dresden", "remote", "hybrid"
+    "aachen", "ulm", "würzburg", "leipzig", "dresden", "hannover", "bremen",
+    "remote", "hybrid"
 ]
 
 FLUENT_GERMAN_BLOCKERS = [
@@ -72,21 +79,40 @@ FLUENT_GERMAN_BLOCKERS = [
     "deutsch c1", "deutsch c2", "german c1", "german c2"
 ]
 
-# --- $0 DIRECT PUBLIC ATS BOARDS ---
+# --- $0 DIRECT PUBLIC ATS BOARDS (MAJOR COMPANIES + GERMAN CLIMATE/ESG STARTUPS) ---
+PERSONIO_STARTUPS = [
+    "carbmee", "reonic", "suena", "gropyus", "autarc", "metergrid",
+    "metiundo", "osapiens", "integritynext", "traceless", "thermosphr",
+    "ionkraft", "aevoloop", "project-eaden", "1komma5grad", "enpal",
+    "tado", "sunfire", "sonnen", "ecoligo", "node-energy", "instagrid",
+    "voltfang", "cylib", "tozero", "revena", "right-based-on-science",
+    "ecoworks", "varm", "vytal", "recup", "cirplus", "reverion",
+    "kraftblock", "kyon-energy", "terralayr", "twaice", "volytica",
+    "nala-earth", "climatepartner", "cozero", "sustainaccount", "finn"
+]
+
+RECRUITEE_STARTUPS = [
+    "cozero", "planetly", "senken", "ecolog", "vytal", "cirplus",
+    "ecoligo", "voltfang", "metiundo", "thermosphr", "nalaearth",
+    "enmacc", "gridscale", "rabot-charge", "octoenergy", "pulp"
+]
+
 GREENHOUSE_BOARDS = [
     "enviro", "1komma5grad", "enpal", "monta", "northvolt", "celonis",
     "personio", "flxble", "n26", "sennder", "lilium", "volocopter",
-    "customcells", "sonnen", "tado", "forto", "flix", "tier", "sunfire"
+    "customcells", "sonnen", "tado", "forto", "flix", "tier", "sunfire",
+    "carbmee", "instagrid", "twaice", "enpalgmbh", "osapiens"
 ]
 
 LEVER_BOARDS = [
     "plan-a", "watershed", "climatiq", "sweep", "sphera", "ecovadis",
-    "integritynext", "osapiens", "traceless"
+    "integritynext", "osapiens", "traceless", "gropyus", "terralayr"
 ]
 
 ASHBY_BOARDS = [
     "watershed", "persefoni", "patch", "dandelion", "carbonchain",
-    "focused", "marvel-fusion", "proxima-fusion"
+    "focused", "marvel-fusion", "proxima-fusion", "climatiq", "plan-a",
+    "nala-earth", "senken", "cozero"
 ]
 
 SMARTRECRUITERS_COMPANIES = [
@@ -162,6 +188,87 @@ def fetch_infineon() -> list[dict]:
                         "posted": posted,
                         "url": url,
                         "snippet": re.sub(r"<[^>]+>", " ", desc)[:300].strip(),
+                    })
+        except Exception:
+            continue
+    return leads
+
+
+def fetch_personio_startups() -> list[dict]:
+    """Direct $0 polling of German climate/sustainability startups using Personio XML feeds."""
+    leads = []
+    for slug in PERSONIO_STARTUPS:
+        for tld in ("de", "com"):
+            try:
+                r = requests.get(
+                    f"https://{slug}.jobs.personio.{tld}/xml",
+                    timeout=10,
+                )
+                if r.status_code != 200 or "<position>" not in r.text:
+                    continue
+                root = ET.fromstring(r.text)
+                for pos in root.findall(".//position"):
+                    job_id = _safe_str(pos.findtext("id"))
+                    title = _safe_str(pos.findtext("name"))
+                    loc = _safe_str(pos.findtext("office")) or "Germany"
+                    created = _safe_str(pos.findtext("createdAt"))[:10]
+                    desc_parts = [
+                        _safe_str(d.text)
+                        for d in pos.findall(".//jobDescription/value")
+                    ]
+                    desc = re.sub(r"<[^>]+>", " ", " ".join(desc_parts))
+                    url = (
+                        f"https://{slug}.jobs.personio.{tld}/job/{job_id}"
+                        if job_id
+                        else f"https://{slug}.jobs.personio.{tld}/"
+                    )
+                    if matches_profile(title, loc, desc):
+                        leads.append({
+                            "source": "Personio Startup Feed ($0)",
+                            "company": slug,
+                            "title": title,
+                            "location": loc,
+                            "posted": created,
+                            "url": url,
+                            "snippet": desc[:300].strip(),
+                        })
+                break
+            except Exception:
+                continue
+    return leads
+
+
+def fetch_recruitee_startups() -> list[dict]:
+    """Direct $0 polling of European/German startups using Recruitee public JSON feeds."""
+    leads = []
+    for slug in RECRUITEE_STARTUPS:
+        try:
+            r = requests.get(
+                f"https://{slug}.recruitee.com/api/offers/",
+                timeout=10,
+            )
+            if r.status_code != 200:
+                continue
+            for j in r.json().get("offers", []):
+                if j.get("status") not in (None, "published"):
+                    continue
+                title = _safe_str(j.get("title"))
+                loc = _safe_str(j.get("location")) or _safe_str(j.get("city")) or "Germany"
+                desc = re.sub(
+                    r"<[^>]+>",
+                    " ",
+                    f"{_safe_str(j.get('description'))} {_safe_str(j.get('requirements'))}",
+                )
+                url = _safe_str(j.get("careers_url")) or _safe_str(j.get("careers_apply_url"))
+                if matches_profile(title, loc, desc):
+                    leads.append({
+                        "source": "Recruitee Startup API ($0)",
+                        "company": _safe_str(j.get("company_name")) or slug,
+                        "title": title,
+                        "location": loc,
+                        "posted": _safe_str(j.get("published_at") or j.get("created_at"))[:10],
+                        "url": url,
+                        "snippet": desc[:300].strip(),
                     })
         except Exception:
             continue
@@ -346,11 +453,11 @@ def run_apify_actor(actor_id: str, payload: dict, token: str) -> list[dict]:
 
 def fetch_apify_leads(token: str) -> list[dict]:
     """
-    Day-of-week rotation to stay inside Apify's $5/month Free Plan while
-    covering LinkedIn DE, StepStone DE, Indeed DE, XING DE, and Wellfound:
+    Job-listing aggregator websites ONLY — rotated by day-of-week to stay inside
+    Apify's $5/month Free Plan:
       - Mon(0)/Wed(2)/Fri(4): LinkedIn DE (30) + StepStone DE (35)
       - Tue(1)/Thu(3)/Sat(5): Indeed DE (25) + XING DE (30)
-      - Sun(6):               LinkedIn DE (30) + Wellfound DE (25)
+      - Sun(6):               LinkedIn DE (30) + Wellfound Startups DE (25)
     """
     leads = []
     weekday = dt.date.today().weekday()
@@ -364,7 +471,7 @@ def fetch_apify_leads(token: str) -> list[dict]:
                 "title": "Sustainability OR ESG OR LCA OR Energy OR Circular Economy",
                 "location": "Germany",
                 "rows": 30,
-                "publishedAt": "r259200",  # last 3 days
+                "publishedAt": "r259200",
             },
             token,
         ):
@@ -459,7 +566,7 @@ def fetch_apify_leads(token: str) -> list[dict]:
                     "snippet": desc[:300].strip(),
                 })
 
-    # 5. Wellfound DE (Sun, cap 25/run)
+    # 5. Wellfound Startups DE (Sun, cap 25/run)
     if weekday == 6:
         for item in run_apify_actor(
             "radeance~wellfound-job-listings-scraper",
@@ -476,7 +583,7 @@ def fetch_apify_leads(token: str) -> list[dict]:
             desc = _safe_str(item.get("description"))
             if matches_profile(title, loc, desc):
                 leads.append({
-                    "source": "Apify: Wellfound",
+                    "source": "Apify: Wellfound Startups",
                     "company": _safe_str(item.get("company_name")),
                     "title": title,
                     "location": loc,
@@ -532,21 +639,25 @@ def is_apify_enabled() -> bool:
 
 
 def main():
-    all_leads = []
-    all_leads.extend(fetch_infineon())
-    all_leads.extend(fetch_greenhouse())
-    all_leads.extend(fetch_lever())
-    all_leads.extend(fetch_ashby())
-    all_leads.extend(fetch_smartrecruiters())
-    all_leads.extend(fetch_bundesagentur())
+    direct_leads = []
+    direct_leads.extend(fetch_infineon())
+    direct_leads.extend(fetch_personio_startups())
+    direct_leads.extend(fetch_recruitee_startups())
+    direct_leads.extend(fetch_greenhouse())
+    direct_leads.extend(fetch_lever())
+    direct_leads.extend(fetch_ashby())
+    direct_leads.extend(fetch_smartrecruiters())
+    direct_leads.extend(fetch_bundesagentur())
 
+    apify_leads = []
     if is_apify_enabled():
-        all_leads.extend(fetch_apify_leads(os.environ["APIFY_TOKEN"].strip()))
+        apify_leads.extend(fetch_apify_leads(os.environ["APIFY_TOKEN"].strip()))
 
+    all_leads = direct_leads + apify_leads
     added = push_to_google_sheet(all_leads)
     print(
-        f"[{dt.datetime.now().isoformat()}] Collected {len(all_leads)} candidate leads; "
-        f"appended {added} new unique leads to Scraped Leads."
+        f"[{dt.datetime.now().isoformat()}] Direct Company/Startup feeds ($0): {len(direct_leads)} | "
+        f"Apify Job Boards: {len(apify_leads)} | Appended {added} new unique leads to Scraped Leads."
     )
 
 
