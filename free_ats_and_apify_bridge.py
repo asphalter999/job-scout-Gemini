@@ -1,27 +1,23 @@
 #!/usr/bin/env python3
 """
-Daily Germany Job Scout — Free Public ATS + Apify ($5/mo Free Plan Cap) Bridge
---------------------------------------------------------------------------------
-1. Queries FREE official public JSON job APIs ($0.00/month):
+Daily Germany Job Scout — Free Public ATS + Direct Company APIs + Rotated Apify Bridge
+--------------------------------------------------------------------------------------
+1. Queries FREE official public JSON job APIs ($0.00/month, runs DAILY):
+   - Infineon Technologies (jobs.infineon.com Eightfold API)
    - Greenhouse (boards-api.greenhouse.io)
    - Lever (api.lever.co)
    - Ashby (api.ashbyhq.com)
    - SmartRecruiters (api.smartrecruiters.com)
    - Bundesagentur für Arbeit public Jobsuche API
-2. Runs Apify Store Actors 1x/day whenever APIFY_TOKEN is set (and ENABLE_APIFY
-   is not explicitly set to "false"), with strict caps targeting ~$4.33/month
-   to stay inside Apify's $5/month Free Plan while maximizing coverage:
-   - Indeed DE, StepStone DE, XING DE, and Wellfound (2x/week: Mon & Thu)
-3. Filters for Germany + Sustainability/LCA/ESG/Energy/Circular/Engineering roles,
-   excludes mandatory fluent/C1/C2 German hits, deduplicates by URL, and appends
-   fresh rows into the "Scraped Leads" tab of your Google Sheet so your 4x/day
-   Gemini scheduled runs automatically verify, score, and generate 1-page PDFs.
-
-Environment variables (store in GitHub Secrets — NEVER paste tokens into chat):
-  GOOGLE_SERVICE_ACCOUNT_JSON=/path/to/service_account.json
-  SPREADSHEET_ID=<your Daily Germany Job Scout spreadsheet ID>
-  APIFY_TOKEN=<your Apify API token>
-  ENABLE_APIFY=true   # optional; defaults to true when APIFY_TOKEN is present
+2. Runs Apify Store Actors on a day-of-week rotation whenever APIFY_TOKEN is set
+   (and ENABLE_APIFY != "false") to fit LinkedIn DE + Indeed DE + StepStone DE +
+   XING DE + Wellfound inside Apify's $5/month Free Plan:
+   - Mon/Wed/Fri: LinkedIn DE (30) + StepStone DE (35)
+   - Tue/Thu/Sat: Indeed DE (25) + XING DE (30)
+   - Sun: LinkedIn DE (30) + Wellfound DE (25)
+3. Accepts Working Student, Internship, Graduate, AND Full-Time sustainability/
+   engineering roles in Germany while filtering out Senior/Director/VP roles
+   and mandatory C1/C2/fluent German postings.
 """
 
 import os
@@ -37,19 +33,37 @@ TARGET_KEYWORDS = [
     "life cycle", "ökobilanz", "circular", "kreislauf", "eco-design",
     "carbon", "decarbon", "dekarbon", "climate", "klima", "energy",
     "energie", "renewable", "erneuerbar", "environmental", "umwelt",
-    "water", "wasser", "resource", "ressource", "supply chain"
+    "water", "wasser", "resource", "ressource", "supply chain",
+    "photovoltaik", "battery", "batterie", "hydrogen", "wasserstoff",
+    "ehs", "hse", "iso 14001", "iso 50001"
 ]
-STUDENT_OR_ENTRY_KEYWORDS = [
+
+ROLE_LEVEL_KEYWORDS = [
+    # Student / Intern / Entry
     "working student", "werkstudent", "intern", "praktikum", "pflichtpraktikum",
-    "student", "thesis", "graduate", "trainee", "junior", "entry", "hilfskraft"
+    "student", "thesis", "graduate", "trainee", "junior", "entry", "hilfskraft",
+    # Full-time / Regular roles
+    "full-time", "full time", "vollzeit", "engineer", "ingenieur", "specialist",
+    "spezialist", "analyst", "consultant", "berater", "referent", "coordinator",
+    "koordinator", "manager", "scientist", "associate", "projektmanager",
+    "project manager", "expert", "experte"
 ]
+
+SENIORITY_BLOCKERS = [
+    "senior ", "sr. ", "sr ", "lead ", "principal ", "staff ", "head of",
+    "director", "vice president", "vp ", "chief ", "abteilungsleiter",
+    "bereichsleiter", "geschäftsführer", "teamleiter", "team lead",
+    "7+ years", "8+ years", "10+ years", "mindestens 5 jahre", "mindestens 7 jahre"
+]
+
 GERMANY_HINTS = [
     "germany", "deutschland", "ingolstadt", "munich", "münchen", "bavaria",
     "bayern", "berlin", "hamburg", "frankfurt", "stuttgart", "augsburg",
     "nuremberg", "nürnberg", "regensburg", "erlangen", "düsseldorf", "cologne",
     "köln", "karlsruhe", "freiburg", "darmstadt", "essen", "bonn", "mannheim",
-    "remote", "hybrid"
+    "aachen", "ulm", "würzburg", "leipzig", "dresden", "remote", "hybrid"
 ]
+
 FLUENT_GERMAN_BLOCKERS = [
     "verhandlungssicheres deutsch", "verhandlungssichere deutsch",
     "fließendes deutsch", "fließende deutschkenntnisse",
@@ -58,19 +72,26 @@ FLUENT_GERMAN_BLOCKERS = [
     "deutsch c1", "deutsch c2", "german c1", "german c2"
 ]
 
-# Add/expand public company slugs for $0 direct ATS polling
+# --- $0 DIRECT PUBLIC ATS BOARDS ---
 GREENHOUSE_BOARDS = [
     "enviro", "1komma5grad", "enpal", "monta", "northvolt", "celonis",
-    "personio", "flxble", "n26", "sennder", "lilium", "volocopter", "customcells"
+    "personio", "flxble", "n26", "sennder", "lilium", "volocopter",
+    "customcells", "sonnen", "tado", "forto", "flix", "tier", "sunfire"
 ]
+
 LEVER_BOARDS = [
-    "plan-a", "watershed", "climatiq", "sweep", "sphera", "ecovadis"
+    "plan-a", "watershed", "climatiq", "sweep", "sphera", "ecovadis",
+    "integritynext", "osapiens", "traceless"
 ]
+
 ASHBY_BOARDS = [
-    "watershed", "persefoni", "patch", "dandelion", "carbonchain"
+    "watershed", "persefoni", "patch", "dandelion", "carbonchain",
+    "focused", "marvel-fusion", "proxima-fusion"
 ]
+
 SMARTRECRUITERS_COMPANIES = [
-    "BoschGroup", "DohlerGmbH", "Skechers", "ZF", "Continental", "BayWaRe"
+    "BoschGroup", "DohlerGmbH", "ZF", "Continental", "BayWaRe",
+    "Schaeffler", "KnorrBremse", "Infineon", "adidas"
 ]
 
 
@@ -86,15 +107,65 @@ def _safe_str(val) -> str:
 
 def matches_profile(title, location, text) -> bool:
     t = _safe_str(title)
+    t_low = t.lower()
     loc = _safe_str(location).lower()
     txt = _safe_str(text)
     blob = f"{t} {txt}".lower()
     head = f"{t} {txt[:600]}".lower()
+
     has_topic = any(k in blob for k in TARGET_KEYWORDS)
-    has_level = any(k in head for k in STUDENT_OR_ENTRY_KEYWORDS)
+    has_level = any(k in head for k in ROLE_LEVEL_KEYWORDS)
+    is_too_senior = any(s in t_low for s in SENIORITY_BLOCKERS)
     in_de = any(g in loc or g in blob[:500] for g in GERMANY_HINTS)
     blocked_de = any(b in blob for b in FLUENT_GERMAN_BLOCKERS)
-    return has_topic and has_level and in_de and not blocked_de
+
+    return has_topic and has_level and in_de and not is_too_senior and not blocked_de
+
+
+def fetch_infineon() -> list[dict]:
+    """Direct $0 polling of Infineon Technologies career portal (Eightfold API)."""
+    leads = []
+    queries = ["sustainability", "energy", "environmental", "esg", "lca", "circular"]
+    seen = set()
+    for q in queries:
+        try:
+            r = requests.get(
+                "https://jobs.infineon.com/api/apply/v2/jobs",
+                params={
+                    "domain": "infineon.com",
+                    "query": q,
+                    "location": "Germany",
+                    "start": 0,
+                    "num": 25,
+                },
+                timeout=15,
+            )
+            if r.status_code != 200:
+                continue
+            for j in r.json().get("positions", []):
+                job_id = _safe_str(j.get("id"))
+                if not job_id or job_id in seen:
+                    continue
+                seen.add(job_id)
+                title = _safe_str(j.get("name"))
+                loc = _safe_str(j.get("location"))
+                desc = _safe_str(j.get("job_description")) or title
+                url = _safe_str(j.get("canonicalPositionUrl")) or f"https://jobs.infineon.com/careers/job/{job_id}"
+                if matches_profile(title, loc, desc):
+                    ts = j.get("t_create")
+                    posted = dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d") if isinstance(ts, (int, float)) else ""
+                    leads.append({
+                        "source": "Infineon Direct API ($0)",
+                        "company": "Infineon Technologies",
+                        "title": title,
+                        "location": loc,
+                        "posted": posted,
+                        "url": url,
+                        "snippet": re.sub(r"<[^>]+>", " ", desc)[:300].strip(),
+                    })
+        except Exception:
+            continue
+    return leads
 
 
 def fetch_greenhouse() -> list[dict]:
@@ -103,7 +174,7 @@ def fetch_greenhouse() -> list[dict]:
         try:
             r = requests.get(
                 f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true",
-                timeout=15
+                timeout=15,
             )
             if r.status_code != 200:
                 continue
@@ -132,7 +203,7 @@ def fetch_lever() -> list[dict]:
         try:
             r = requests.get(
                 f"https://api.lever.co/v0/postings/{slug}?mode=json",
-                timeout=15
+                timeout=15,
             )
             if r.status_code != 200:
                 continue
@@ -163,7 +234,7 @@ def fetch_ashby() -> list[dict]:
         try:
             r = requests.get(
                 f"https://api.ashbyhq.com/posting-api/job-board/{slug}",
-                timeout=15
+                timeout=15,
             )
             if r.status_code != 200:
                 continue
@@ -189,31 +260,32 @@ def fetch_ashby() -> list[dict]:
 def fetch_smartrecruiters() -> list[dict]:
     leads = []
     for company in SMARTRECRUITERS_COMPANIES:
-        try:
-            r = requests.get(
-                f"https://api.smartrecruiters.com/v1/companies/{company}/postings",
-                params={"country": "de", "q": "sustainability", "limit": 50},
-                timeout=15
-            )
-            if r.status_code != 200:
+        for q in ("sustainability", "energy", "esg"):
+            try:
+                r = requests.get(
+                    f"https://api.smartrecruiters.com/v1/companies/{company}/postings",
+                    params={"country": "de", "q": q, "limit": 50},
+                    timeout=15,
+                )
+                if r.status_code != 200:
+                    continue
+                for j in r.json().get("content", []):
+                    title = _safe_str(j.get("name"))
+                    loc_obj = j.get("location") or {}
+                    loc = f"{_safe_str(loc_obj.get('city'))}, {_safe_str(loc_obj.get('country'))}".strip(", ")
+                    if matches_profile(title, loc, title):
+                        ref_id = _safe_str(j.get("id"))
+                        leads.append({
+                            "source": "SmartRecruiters Public API ($0)",
+                            "company": _safe_str((j.get("company") or {}).get("name")) or company,
+                            "title": title,
+                            "location": loc,
+                            "posted": _safe_str(j.get("releasedDate"))[:10],
+                            "url": f"https://jobs.smartrecruiters.com/{company}/{ref_id}",
+                            "snippet": title,
+                        })
+            except Exception:
                 continue
-            for j in r.json().get("content", []):
-                title = _safe_str(j.get("name"))
-                loc_obj = j.get("location") or {}
-                loc = f"{_safe_str(loc_obj.get('city'))}, {_safe_str(loc_obj.get('country'))}".strip(", ")
-                if matches_profile(title, loc, title):
-                    ref_id = _safe_str(j.get("id"))
-                    leads.append({
-                        "source": "SmartRecruiters Public API ($0)",
-                        "company": _safe_str((j.get("company") or {}).get("name")) or company,
-                        "title": title,
-                        "location": loc,
-                        "posted": _safe_str(j.get("releasedDate"))[:10],
-                        "url": f"https://jobs.smartrecruiters.com/{company}/{ref_id}",
-                        "snippet": title,
-                    })
-        except Exception:
-            continue
     return leads
 
 
@@ -223,10 +295,11 @@ def fetch_bundesagentur() -> list[dict]:
     headers = {"X-API-Key": "jobboerse-jobsuche"}
     queries = [
         "Werkstudent Nachhaltigkeit",
-        "Sustainability Working Student",
-        "Praktikum ESG",
+        "Sustainability",
+        "ESG",
         "Life Cycle Assessment",
-        "Werkstudent Energie"
+        "Energieeffizienz Ingenieur",
+        "Circular Economy",
     ]
     for q in queries:
         try:
@@ -234,7 +307,7 @@ def fetch_bundesagentur() -> list[dict]:
                 "https://rest.arbeitsagentur.de/jobboerse/jobsuche-service/pc/v4/jobs",
                 headers=headers,
                 params={"was": q, "veroeffentlichtseit": 3, "size": 25},
-                timeout=15
+                timeout=15,
             )
             if r.status_code != 200:
                 continue
@@ -273,94 +346,127 @@ def run_apify_actor(actor_id: str, payload: dict, token: str) -> list[dict]:
 
 def fetch_apify_leads(token: str) -> list[dict]:
     """
-    Runs 1x/day with strict caps targeting ~$4.33/month inside Apify's
-    $5/month Free Plan. Review each third-party Actor's terms & pricing in
-    Apify Console before enabling.
+    Day-of-week rotation to stay inside Apify's $5/month Free Plan while
+    covering LinkedIn DE, StepStone DE, Indeed DE, XING DE, and Wellfound:
+      - Mon(0)/Wed(2)/Fri(4): LinkedIn DE (30) + StepStone DE (35)
+      - Tue(1)/Thu(3)/Sat(5): Indeed DE (25) + XING DE (30)
+      - Sun(6):               LinkedIn DE (30) + Wellfound DE (25)
     """
     leads = []
-    today_weekday = dt.date.today().weekday()  # 0=Mon, 3=Thu
+    weekday = dt.date.today().weekday()
+    linkedin_actor = os.environ.get("APIFY_LINKEDIN_ACTOR", "bebity~linkedin-jobs-scraper").strip()
 
-    # 1. Indeed DE (cap 20/day, last 1 day)
-    for item in run_apify_actor(
-        "mellora~indeed-germany-job-listings-scraper",
-        {
-            "keyword": "(Sustainability OR Nachhaltigkeit OR ESG OR LCA OR Energy) (Working Student OR Werkstudent OR Intern OR Praktikum)",
-            "country": "DE",
-            "fromDays": 1,
-            "maxItems": 20,
-        },
-        token,
-    ):
-        title = _safe_str(item.get("title"))
-        loc = _safe_str(item.get("location")) or "Germany"
-        desc = _safe_str(item.get("description"))
-        if matches_profile(title, loc, desc):
-            leads.append({
-                "source": "Apify: Indeed DE",
-                "company": _safe_str(item.get("company")),
-                "title": title,
-                "location": loc,
-                "posted": _safe_str(item.get("postedAt"))[:10],
-                "url": _safe_str(item.get("url")),
-                "snippet": desc[:300].strip(),
-            })
+    # 1. LinkedIn DE (Mon/Wed/Fri/Sun, cap 30/run)
+    if weekday in (0, 2, 4, 6):
+        for item in run_apify_actor(
+            linkedin_actor,
+            {
+                "title": "Sustainability OR ESG OR LCA OR Energy OR Circular Economy",
+                "location": "Germany",
+                "rows": 30,
+                "publishedAt": "r259200",  # last 3 days
+            },
+            token,
+        ):
+            title = _safe_str(item.get("title") or item.get("jobTitle"))
+            loc = _safe_str(item.get("location")) or "Germany"
+            desc = _safe_str(item.get("description") or item.get("descriptionText"))
+            url = _safe_str(item.get("jobUrl") or item.get("applyUrl") or item.get("url"))
+            if matches_profile(title, loc, desc):
+                leads.append({
+                    "source": "Apify: LinkedIn DE",
+                    "company": _safe_str(item.get("companyName") or item.get("company")),
+                    "title": title,
+                    "location": loc,
+                    "posted": _safe_str(item.get("publishedAt") or item.get("postedTime"))[:10],
+                    "url": url,
+                    "snippet": desc[:300].strip(),
+                })
 
-    # 2. StepStone DE (cap 50/day)
-    for item in run_apify_actor(
-        "unfenced-group~stepstone-de-scraper",
-        {
-            "keyword": "Werkstudent Nachhaltigkeit OR Sustainability",
-            "country": "DE",
-            "maxItems": 50,
-        },
-        token,
-    ):
-        title = _safe_str(item.get("title"))
-        loc = _safe_str(item.get("location")) or "Germany"
-        desc = _safe_str(item.get("description"))
-        if matches_profile(title, loc, desc):
-            leads.append({
-                "source": "Apify: StepStone DE",
-                "company": _safe_str(item.get("company")),
-                "title": title,
-                "location": loc,
-                "posted": _safe_str(item.get("datePosted"))[:10],
-                "url": _safe_str(item.get("url")),
-                "snippet": desc[:300].strip(),
-            })
+    # 2. StepStone DE (Mon/Wed/Fri, cap 35/run)
+    if weekday in (0, 2, 4):
+        for item in run_apify_actor(
+            "unfenced-group~stepstone-de-scraper",
+            {
+                "keyword": "Sustainability OR Nachhaltigkeit OR ESG OR LCA",
+                "country": "DE",
+                "maxItems": 35,
+            },
+            token,
+        ):
+            title = _safe_str(item.get("title"))
+            loc = _safe_str(item.get("location")) or "Germany"
+            desc = _safe_str(item.get("description"))
+            if matches_profile(title, loc, desc):
+                leads.append({
+                    "source": "Apify: StepStone DE",
+                    "company": _safe_str(item.get("company")),
+                    "title": title,
+                    "location": loc,
+                    "posted": _safe_str(item.get("datePosted"))[:10],
+                    "url": _safe_str(item.get("url")),
+                    "snippet": desc[:300].strip(),
+                })
 
-    # 3. XING DE (cap 40/day)
-    for item in run_apify_actor(
-        "datadesk-io~xing-jobs-scraper",
-        {
-            "query": "Sustainability OR Nachhaltigkeit Werkstudent Praktikum",
-            "location": "Germany",
-            "maxJobs": 40,
-        },
-        token,
-    ):
-        title = _safe_str(item.get("title"))
-        loc = _safe_str(item.get("city")) or "Germany"
-        desc = _safe_str(item.get("summary")) or _safe_str(item.get("description"))
-        if matches_profile(title, loc, desc):
-            leads.append({
-                "source": "Apify: XING DE",
-                "company": _safe_str(item.get("employer")),
-                "title": title,
-                "location": loc,
-                "posted": _safe_str(item.get("posting_date"))[:10],
-                "url": _safe_str(item.get("apply_link")) or _safe_str(item.get("url")),
-                "snippet": desc[:300].strip(),
-            })
+    # 3. Indeed DE (Tue/Thu/Sat, cap 25/run)
+    if weekday in (1, 3, 5):
+        for item in run_apify_actor(
+            "mellora~indeed-germany-job-listings-scraper",
+            {
+                "keyword": "(Sustainability OR Nachhaltigkeit OR ESG OR LCA OR Energy)",
+                "country": "DE",
+                "fromDays": 3,
+                "maxItems": 25,
+            },
+            token,
+        ):
+            title = _safe_str(item.get("title"))
+            loc = _safe_str(item.get("location")) or "Germany"
+            desc = _safe_str(item.get("description"))
+            if matches_profile(title, loc, desc):
+                leads.append({
+                    "source": "Apify: Indeed DE",
+                    "company": _safe_str(item.get("company")),
+                    "title": title,
+                    "location": loc,
+                    "posted": _safe_str(item.get("postedAt"))[:10],
+                    "url": _safe_str(item.get("url")),
+                    "snippet": desc[:300].strip(),
+                })
 
-    # 4. Wellfound (2x/week: Monday & Thursday, cap 25/run to stay inside $5/mo limit)
-    if today_weekday in (0, 3):
+    # 4. XING DE (Tue/Thu/Sat, cap 30/run)
+    if weekday in (1, 3, 5):
+        for item in run_apify_actor(
+            "datadesk-io~xing-jobs-scraper",
+            {
+                "query": "Sustainability OR Nachhaltigkeit OR ESG OR Energy",
+                "location": "Germany",
+                "maxJobs": 30,
+            },
+            token,
+        ):
+            title = _safe_str(item.get("title"))
+            loc = _safe_str(item.get("city")) or "Germany"
+            desc = _safe_str(item.get("summary")) or _safe_str(item.get("description"))
+            if matches_profile(title, loc, desc):
+                leads.append({
+                    "source": "Apify: XING DE",
+                    "company": _safe_str(item.get("employer")),
+                    "title": title,
+                    "location": loc,
+                    "posted": _safe_str(item.get("posting_date"))[:10],
+                    "url": _safe_str(item.get("apply_link")) or _safe_str(item.get("url")),
+                    "snippet": desc[:300].strip(),
+                })
+
+    # 5. Wellfound DE (Sun, cap 25/run)
+    if weekday == 6:
         for item in run_apify_actor(
             "radeance~wellfound-job-listings-scraper",
             {
                 "query": "sustainability climate energy",
                 "location": "Germany",
-                "postedWithinDays": 4,
+                "postedWithinDays": 7,
                 "maxItems": 25,
             },
             token,
@@ -387,7 +493,7 @@ def push_to_google_sheet(leads: list[dict]) -> int:
     sheet_id = os.environ["SPREADSHEET_ID"]
     creds = Credentials.from_service_account_file(
         sa_path,
-        scopes=["https://www.googleapis.com/auth/spreadsheets"]
+        scopes=["https://www.googleapis.com/auth/spreadsheets"],
     )
     gc = gspread.authorize(creds)
     sh = gc.open_by_key(sheet_id)
@@ -410,7 +516,7 @@ def push_to_google_sheet(leads: list[dict]) -> int:
             _safe_str(l.get("posted")),
             url,
             _safe_str(l.get("snippet")),
-            "NEW"
+            "NEW",
         ])
     if new_rows:
         ws.append_rows(new_rows, value_input_option="USER_ENTERED")
@@ -427,6 +533,7 @@ def is_apify_enabled() -> bool:
 
 def main():
     all_leads = []
+    all_leads.extend(fetch_infineon())
     all_leads.extend(fetch_greenhouse())
     all_leads.extend(fetch_lever())
     all_leads.extend(fetch_ashby())
@@ -437,7 +544,10 @@ def main():
         all_leads.extend(fetch_apify_leads(os.environ["APIFY_TOKEN"].strip()))
 
     added = push_to_google_sheet(all_leads)
-    print(f"[{dt.datetime.now().isoformat()}] Collected {len(all_leads)} candidate leads; appended {added} new unique leads to Scraped Leads.")
+    print(
+        f"[{dt.datetime.now().isoformat()}] Collected {len(all_leads)} candidate leads; "
+        f"appended {added} new unique leads to Scraped Leads."
+    )
 
 
 if __name__ == "__main__":
