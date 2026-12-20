@@ -17,17 +17,20 @@ Daily Germany Job Scout — Direct Company & Startup Career Feeds ($0) + Rotated
    - Tue / Thu / Sat: Indeed DE (25) + XING DE (30)
    - Sun:             LinkedIn DE (30) + Wellfound Startups DE (25)
 
-3. ROLE SCOPE:
+3. QUALITY & DEDUPLICATION GATES:
    - Accepts Full-Time (Vollzeit), Working Student (Werkstudent), Internship (Praktikum /
      Pflichtpraktikum), Thesis, and Graduate/Junior sustainability & engineering roles.
    - Excludes Senior/Lead/Director/VP roles and mandatory C1/C2/fluent German postings.
-   - Deduplicates by URL and appends fresh leads to the "Scraped Leads" tab (status: NEW).
+   - Verifies every candidate URL is live and NOT closed/filled/404 before appending.
+   - Deduplicates against BOTH "Scraped Leads" and "Vacancy History" by normalized URL
+     AND normalized (company, title) so already-applied or repeat roles are never re-added.
 """
 
 import os
 import re
 import datetime as dt
 import xml.etree.ElementTree as ET
+from urllib.parse import urlparse, urlunparse, parse_qsl, urlencode
 import requests
 import gspread
 from google.oauth2.service_account import Credentials
@@ -79,6 +82,31 @@ FLUENT_GERMAN_BLOCKERS = [
     "deutsch c1", "deutsch c2", "german c1", "german c2"
 ]
 
+CLOSED_JOB_PHRASES = [
+    "job not found", "position not found", "vacancy not found", "page not found",
+    "404 not found", "no longer available", "no longer accepting applications",
+    "job has been filled", "position has been filled", "this job is closed",
+    "this position is closed", "job is no longer open", "listing has expired",
+    "stelle nicht gefunden", "stellenanzeige nicht mehr verfügbar",
+    "nicht mehr verfügbar", "nicht mehr aktuell", "bereits besetzt",
+    "leider ist diese stelle nicht mehr", "diese stelle ist leider schon besetzt",
+    "seite nicht gefunden", "angebot ist leider abgelaufen"
+]
+
+TRACKING_QUERY_PARAMS = {
+    "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
+    "gh_jid", "gh_src", "ref", "source", "src", "trk", "trackingid",
+    "fbclid", "gclid", "language", "lang"
+}
+
+HTTP_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept-Language": "en-US,en;q=0.9,de;q=0.8",
+}
+
 # --- $0 DIRECT PUBLIC ATS BOARDS (MAJOR COMPANIES + GERMAN CLIMATE/ESG STARTUPS) ---
 PERSONIO_STARTUPS = [
     "carbmee", "reonic", "suena", "gropyus", "autarc", "metergrid",
@@ -129,6 +157,73 @@ def _safe_str(val) -> str:
     if isinstance(val, dict):
         return " ".join(_safe_str(v) for v in val.values())
     return str(val)
+
+
+def normalize_url(url: str) -> str:
+    raw = _safe_str(url).strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urlparse(raw)
+        clean_qs = [
+            (k, v)
+            for k, v in parse_qsl(parsed.query, keep_blank_values=False)
+            if k.lower() not in TRACKING_QUERY_PARAMS
+        ]
+        clean_path = parsed.path.rstrip("/")
+        return urlunparse((
+            parsed.scheme.lower() or "https",
+            parsed.netloc.lower(),
+            clean_path,
+            "",
+            urlencode(clean_qs),
+            "",
+        ))
+    except Exception:
+        return raw.rstrip("/").lower()
+
+
+def normalize_role_key(company: str, title: str) -> str:
+    comp = re.sub(r"\b(gmbh|ag|se|kg|inc|ltd|group|technologies|deutschland|germany)\b", "", _safe_str(company).lower())
+    comp = re.sub(r"[^a-z0-9]+", " ", comp).strip()
+
+    t = _safe_str(title).lower()
+    t = re.sub(r"\((m/f/d|f/m/d|m/w/d|w/m/d|d/m/w|m/f/x|all genders|m/w/x|f/m/x)\)", "", t)
+    t = re.sub(r"[^a-z0-9äöüß]+", " ", t).strip()
+    return f"{comp}::{t}" if comp and t else ""
+
+
+def is_job_url_active(url: str) -> tuple[bool, str]:
+    """
+    Verifies the job URL is live and not a 404/closed/filled page.
+    Returns (is_active, final_url).
+    """
+    clean = _safe_str(url).strip()
+    if not clean.startswith("http"):
+        return False, clean
+    try:
+        r = requests.get(clean, headers=HTTP_HEADERS, timeout=12, allow_redirects=True)
+        final_url = r.url or clean
+
+        # Hard reject missing/gone/broken pages
+        if r.status_code in (404, 410) or r.status_code >= 500:
+            return False, final_url
+
+        # Some job boards block datacenter IPs with 403/429/999; keep only if not clearly dead
+        if r.status_code in (403, 429, 999):
+            return True, final_url
+
+        if r.status_code >= 400:
+            return False, final_url
+
+        body_sample = re.sub(r"<[^>]+>", " ", r.text[:25000]).lower()
+        body_sample = re.sub(r"\s+", " ", body_sample)
+        if any(phrase in body_sample for phrase in CLOSED_JOB_PHRASES):
+            return False, final_url
+
+        return True, final_url
+    except Exception:
+        return False, clean
 
 
 def matches_profile(title, location, text) -> bool:
@@ -200,10 +295,7 @@ def fetch_personio_startups() -> list[dict]:
     for slug in PERSONIO_STARTUPS:
         for tld in ("de", "com"):
             try:
-                r = requests.get(
-                    f"https://{slug}.jobs.personio.{tld}/xml",
-                    timeout=10,
-                )
+                r = requests.get(f"https://{slug}.jobs.personio.{tld}/xml", timeout=10)
                 if r.status_code != 200 or "<position>" not in r.text:
                     continue
                 root = ET.fromstring(r.text)
@@ -212,10 +304,7 @@ def fetch_personio_startups() -> list[dict]:
                     title = _safe_str(pos.findtext("name"))
                     loc = _safe_str(pos.findtext("office")) or "Germany"
                     created = _safe_str(pos.findtext("createdAt"))[:10]
-                    desc_parts = [
-                        _safe_str(d.text)
-                        for d in pos.findall(".//jobDescription/value")
-                    ]
+                    desc_parts = [_safe_str(d.text) for d in pos.findall(".//jobDescription/value")]
                     desc = re.sub(r"<[^>]+>", " ", " ".join(desc_parts))
                     url = (
                         f"https://{slug}.jobs.personio.{tld}/job/{job_id}"
@@ -243,10 +332,7 @@ def fetch_recruitee_startups() -> list[dict]:
     leads = []
     for slug in RECRUITEE_STARTUPS:
         try:
-            r = requests.get(
-                f"https://{slug}.recruitee.com/api/offers/",
-                timeout=10,
-            )
+            r = requests.get(f"https://{slug}.recruitee.com/api/offers/", timeout=10)
             if r.status_code != 200:
                 continue
             for j in r.json().get("offers", []):
@@ -308,10 +394,7 @@ def fetch_lever() -> list[dict]:
     leads = []
     for slug in LEVER_BOARDS:
         try:
-            r = requests.get(
-                f"https://api.lever.co/v0/postings/{slug}?mode=json",
-                timeout=15,
-            )
+            r = requests.get(f"https://api.lever.co/v0/postings/{slug}?mode=json", timeout=15)
             if r.status_code != 200:
                 continue
             for j in r.json():
@@ -339,10 +422,7 @@ def fetch_ashby() -> list[dict]:
     leads = []
     for slug in ASHBY_BOARDS:
         try:
-            r = requests.get(
-                f"https://api.ashbyhq.com/posting-api/job-board/{slug}",
-                timeout=15,
-            )
+            r = requests.get(f"https://api.ashbyhq.com/posting-api/job-board/{slug}", timeout=15)
             if r.status_code != 200:
                 continue
             for j in r.json().get("jobs", []):
@@ -463,7 +543,6 @@ def fetch_apify_leads(token: str) -> list[dict]:
     weekday = dt.date.today().weekday()
     linkedin_actor = os.environ.get("APIFY_LINKEDIN_ACTOR", "bebity~linkedin-jobs-scraper").strip()
 
-    # 1. LinkedIn DE (Mon/Wed/Fri/Sun, cap 30/run)
     if weekday in (0, 2, 4, 6):
         for item in run_apify_actor(
             linkedin_actor,
@@ -490,7 +569,6 @@ def fetch_apify_leads(token: str) -> list[dict]:
                     "snippet": desc[:300].strip(),
                 })
 
-    # 2. StepStone DE (Mon/Wed/Fri, cap 35/run)
     if weekday in (0, 2, 4):
         for item in run_apify_actor(
             "unfenced-group~stepstone-de-scraper",
@@ -515,7 +593,6 @@ def fetch_apify_leads(token: str) -> list[dict]:
                     "snippet": desc[:300].strip(),
                 })
 
-    # 3. Indeed DE (Tue/Thu/Sat, cap 25/run)
     if weekday in (1, 3, 5):
         for item in run_apify_actor(
             "mellora~indeed-germany-job-listings-scraper",
@@ -541,7 +618,6 @@ def fetch_apify_leads(token: str) -> list[dict]:
                     "snippet": desc[:300].strip(),
                 })
 
-    # 4. XING DE (Tue/Thu/Sat, cap 30/run)
     if weekday in (1, 3, 5):
         for item in run_apify_actor(
             "datadesk-io~xing-jobs-scraper",
@@ -566,7 +642,6 @@ def fetch_apify_leads(token: str) -> list[dict]:
                     "snippet": desc[:300].strip(),
                 })
 
-    # 5. Wellfound Startups DE (Sun, cap 25/run)
     if weekday == 6:
         for item in run_apify_actor(
             "radeance~wellfound-job-listings-scraper",
@@ -595,7 +670,36 @@ def fetch_apify_leads(token: str) -> list[dict]:
     return leads
 
 
-def push_to_google_sheet(leads: list[dict]) -> int:
+def _collect_existing_keys_from_sheet(ws) -> tuple[set[str], set[str]]:
+    """Extracts normalized URLs and normalized (company, title) keys from any sheet tab."""
+    urls, role_keys = set(), set()
+    rows = ws.get_all_values()
+    if len(rows) < 2:
+        return urls, role_keys
+
+    headers = [h.strip().lower() for h in rows[0]]
+    url_idxs = [i for i, h in enumerate(headers) if "url" in h or "link" in h]
+    comp_idxs = [i for i, h in enumerate(headers) if "company" in h or "employer" in h]
+    title_idxs = [i for i, h in enumerate(headers) if "title" in h or "role" in h or "position" in h]
+
+    for row in rows[1:]:
+        for i in url_idxs:
+            if i < len(row) and row[i].strip():
+                urls.add(normalize_url(row[i]))
+        comp = row[comp_idxs[0]].strip() if comp_idxs and comp_idxs[0] < len(row) else ""
+        title = row[title_idxs[0]].strip() if title_idxs and title_idxs[0] < len(row) else ""
+        rk = normalize_role_key(comp, title)
+        if rk:
+            role_keys.add(rk)
+    return urls, role_keys
+
+
+def push_to_google_sheet(leads: list[dict]) -> tuple[int, int, int]:
+    """
+    Deduplicates against Scraped Leads AND Vacancy History, verifies every new URL
+    is live & open, and appends only verified, unique leads.
+    Returns (added_count, skipped_duplicate_count, skipped_dead_count).
+    """
     sa_path = os.environ["GOOGLE_SERVICE_ACCOUNT_JSON"]
     sheet_id = os.environ["SPREADSHEET_ID"]
     creds = Credentials.from_service_account_file(
@@ -604,30 +708,68 @@ def push_to_google_sheet(leads: list[dict]) -> int:
     )
     gc = gspread.authorize(creds)
     sh = gc.open_by_key(sheet_id)
-    ws = sh.worksheet("Scraped Leads")
+    ws_scraped = sh.worksheet("Scraped Leads")
 
-    existing_urls = set(ws.col_values(7))  # Column G = Job URL
+    existing_urls, existing_roles = _collect_existing_keys_from_sheet(ws_scraped)
+
+    # Also pull Vacancy History so previously seen / applied roles are NEVER repeated
+    for tab_name in ("Vacancy History", "Applied Jobs"):
+        try:
+            ws_hist = sh.worksheet(tab_name)
+            h_urls, h_roles = _collect_existing_keys_from_sheet(ws_hist)
+            existing_urls.update(h_urls)
+            existing_roles.update(h_roles)
+        except Exception:
+            continue
+
     today = dt.date.today().isoformat()
     new_rows = []
+    skipped_dupes = 0
+    skipped_dead = 0
+
     for l in leads:
-        url = _safe_str(l.get("url")).strip()
-        if not url or url in existing_urls:
+        raw_url = _safe_str(l.get("url")).strip()
+        company = _safe_str(l.get("company")).strip()
+        title = _safe_str(l.get("title")).strip()
+        norm_url = normalize_url(raw_url)
+        role_key = normalize_role_key(company, title)
+
+        if not norm_url or norm_url in existing_urls or (role_key and role_key in existing_roles):
+            skipped_dupes += 1
             continue
-        existing_urls.add(url)
+
+        # Live link & closed-job check before saving
+        is_live, final_url = is_job_url_active(raw_url)
+        if not is_live:
+            skipped_dead += 1
+            continue
+
+        final_norm = normalize_url(final_url)
+        if final_norm in existing_urls:
+            skipped_dupes += 1
+            continue
+
+        existing_urls.add(norm_url)
+        existing_urls.add(final_norm)
+        if role_key:
+            existing_roles.add(role_key)
+
         new_rows.append([
             today,
             _safe_str(l.get("source")),
-            _safe_str(l.get("company")),
-            _safe_str(l.get("title")),
+            company,
+            title,
             _safe_str(l.get("location")),
             _safe_str(l.get("posted")),
-            url,
+            final_url,
             _safe_str(l.get("snippet")),
             "NEW",
         ])
+
     if new_rows:
-        ws.append_rows(new_rows, value_input_option="USER_ENTERED")
-    return len(new_rows)
+        ws_scraped.append_rows(new_rows, value_input_option="USER_ENTERED")
+
+    return len(new_rows), skipped_dupes, skipped_dead
 
 
 def is_apify_enabled() -> bool:
@@ -654,10 +796,11 @@ def main():
         apify_leads.extend(fetch_apify_leads(os.environ["APIFY_TOKEN"].strip()))
 
     all_leads = direct_leads + apify_leads
-    added = push_to_google_sheet(all_leads)
+    added, skipped_dupes, skipped_dead = push_to_google_sheet(all_leads)
     print(
-        f"[{dt.datetime.now().isoformat()}] Direct Company/Startup feeds ($0): {len(direct_leads)} | "
-        f"Apify Job Boards: {len(apify_leads)} | Appended {added} new unique leads to Scraped Leads."
+        f"[{dt.datetime.now().isoformat()}] Direct ($0): {len(direct_leads)} | "
+        f"Apify: {len(apify_leads)} | Added: {added} | "
+        f"Skipped Duplicates: {skipped_dupes} | Skipped Dead/Closed Links: {skipped_dead}"
     )
 
 
